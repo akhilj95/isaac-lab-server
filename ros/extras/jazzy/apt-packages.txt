@@ -1,0 +1,5 @@
+# One apt package per line, installed into the shared ROS image.
+# Example:
+# ros-jazzy-navigation2
+# ros-jazzy-nav2-bringup
+# ros-jazzy-slam-toolbox

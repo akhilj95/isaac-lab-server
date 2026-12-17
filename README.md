@@ -1,0 +1,147 @@
+# Isaac Lab server (admin guide)
+
+Multi-student Isaac Sim 6.0.1 + ROS 2 Jazzy setup for one shared GPU server,
+built on Docker. Each student gets:
+
+- **`isaac-sim start`**: their own headless Isaac Sim container. They view and
+  control it with the Isaac Sim WebRTC Streaming Client on their own PC.
+- **`ros2-shell`**: their own ROS 2 Jazzy container, with a terminal that works
+  over SSH or RDP. RViz and rqt open on their RDP desktop.
+- Their **home folder mounted at the same path** in both containers. A file at
+  `/home/alice/scenes/lab.usd` has that same path in Isaac Sim, ROS and on the
+  host, just like a normal desktop install.
+- Their own **slot**, which gives them a private `ROS_DOMAIN_ID` and streaming
+  ports. Several students can run at once without seeing each other's topics
+  or clashing on ports.
+
+```
+            student's PC                              GPU server (10.231.8.1)
+ ┌──────────────────────────┐          ┌───────────────────────────────────────────────┐
+ │ WebRTC client ───────────┼─ 492NN ─►│ isaac-sim-alice  (Isaac Sim, GPU, slot NN) ─┐ │
+ │                          │  482NN   │                                             │ │ ROS_DOMAIN_ID=NN
+ │ RDP / SSH / VS Code ─────┼─────────►│ ros2-alice       (ROS 2 Jazzy, RViz, bags) ─┘ │
+ └──────────────────────────┘          │ both: --network host, run as alice, ~ mounted │
+                                       └───────────────────────────────────────────────┘
+```
+
+## Layout
+
+```
+bin/isaac-sim          student command: start/stop/logs/python/shell for Isaac Sim
+bin/ros2-shell         student command: ROS 2 terminals, `run`, restart
+bin/isaac-lab-admin    admin command: add/remove students, status, build images
+lib/common.sh          shared helpers (config, slots, container args)
+config/isaac-lab.conf  default site config → installed to /etc/isaac-lab/
+ros/Dockerfile         shared ROS image (osrf/ros:jazzy-desktop + tools)
+ros/extras/jazzy/      apt/pip/PPA lists baked into the ROS image (edit these)
+install.sh             installs everything to /opt/isaac-lab
+STUDENTS.md            the guide to hand to students
+```
+
+## Install
+
+Prerequisites, which you already have on this server: the NVIDIA driver with
+graphics libraries (`libnvidia-gl`, `libnvidia-encode`), Docker, and the NVIDIA
+Container Toolkit.
+
+```bash
+git clone <this repo> ~/isaac-lab-server   # or copy the folder over
+cd ~/isaac-lab-server
+sudo ./install.sh                           # pulls Isaac Sim, builds the ROS image
+```
+
+This puts the tools in `/opt/isaac-lab`, links the three commands into
+`/usr/local/bin`, and creates `/etc/isaac-lab/isaac-lab.conf` (site settings)
+and `/etc/isaac-lab/users` (the student registry). Re-running it updates the
+scripts and keeps your config, registry and `ros/extras` edits.
+
+## Test as yourself first
+
+```bash
+sudo isaac-lab-admin add-user deviceadm
+# log out completely and back in (RDP: Log Out, not just close the window)
+isaac-sim start       # wait for "ready", then connect with the WebRTC client
+ros2-shell            # in another terminal: ros2 topic list
+```
+
+**Important first check:** your earlier tests ran Isaac Sim as the container's
+built-in user (UID 1234). These scripts run it as the student's own UID so
+their files belong to them. If `isaac-sim start` fails with permission errors
+on paths under `/isaac-sim`, save `isaac-sim logs 300` and send it over. That
+needs a small change in `bin/isaac-sim` before rolling out to students.
+
+## Add students
+
+Create accounts the usual way first, with the UIDs that match your other lab
+machines. `add-user` only registers an existing account: it never creates
+users or changes UIDs.
+
+```bash
+sudo isaac-lab-admin add-user alice    # assigns the next free slot, adds to docker group
+isaac-lab-admin list                   # everyone's slot, ROS domain and ports
+```
+
+The slot number is separate from the UID, so UIDs can be anything.
+
+Students must log out and back in once after being added.
+
+`sudo isaac-lab-admin remove-user alice` unregisters a student, stops their
+containers and removes them from the `docker` group.
+
+> **About the `docker` group:** membership is effectively root on this
+> machine. A student *could* deliberately mount `/` into a container and change
+> the host. Everyday mistakes stay inside their containers or their home
+> folder. You accepted this trade-off; rootless Docker is the upgrade path if
+> it becomes a concern.
+
+## Firewall
+
+Slot N uses signal port `49200+N/tcp` and stream port `48200+N/udp`. If ufw is
+active, run this to print the rules:
+
+```bash
+isaac-lab-admin firewall 10.231.0.0/16
+```
+
+The server looks like a Proxmox VM, so check that the Proxmox firewall (if
+enabled) allows the same ranges.
+
+## Day-to-day
+
+| Task | Command |
+|---|---|
+| Who is running what, and GPU memory per user | `isaac-lab-admin status` |
+| Add apt/pip packages to the ROS image for everyone | edit `/opt/isaac-lab/ros/extras/jazzy/*.txt`, then `sudo isaac-lab-admin build-ros` |
+| Upgrade Isaac Sim | set `ISAAC_IMAGE` in `/etc/isaac-lab/isaac-lab.conf`, then `sudo isaac-lab-admin pull-isaac` |
+| Cap CPU/RAM per Isaac Sim | `ISAAC_CPUS` / `ISAAC_MEMORY` in the config |
+| Check for GPU faults | `sudo journalctl -k -b \| grep -i xid` |
+
+Students pick up a rebuilt ROS image with `ros2-shell restart`. `ros2-shell`
+reminds them when their container is out of date.
+
+## Settings worth knowing (`/etc/isaac-lab/isaac-lab.conf`)
+
+- `RMW_IMPLEMENTATION`: used by both Isaac Sim's ROS 2 bridge and the ROS
+  container, so they always match. Defaults to Fast DDS. Both containers use
+  `--ipc=host`, so Fast DDS shared-memory transport works between them.
+- `ROS_GPU=1`: gives ROS containers the GPU, for CUDA nodes. RViz over RDP
+  doesn't need it.
+- `ISAAC_START_TIMEOUT`: how long `isaac-sim start` waits. The first start per
+  student compiles shaders into their own cache, which takes 10+ minutes. Later
+  starts are much faster.
+
+## Known limits
+
+- **GPU sharing:** GPU memory can't be capped. How much each Isaac Sim instance
+  uses depends heavily on the scene, so the 96 GB card fits several students
+  but large scenes add up quickly. Use `isaac-lab-admin status` to see usage.
+- **One viewer per instance:** Each Isaac Sim instance accepts one streaming
+  client at a time.
+- **Asset cache:** The Hub asset cache is per student (`~/.cache/ov/hub`). The
+  `OmniHub … failed to launch` warnings seen earlier mean assets are
+  re-downloaded every time. That's slower, but it works.
+- **Custom ROS messages in Isaac Sim:** Isaac Sim uses its own internal Jazzy
+  libraries, which only cover standard message types. A workspace with custom
+  interfaces must be built with Python 3.12, which the Jazzy container uses,
+  and sourced inside Isaac Sim (`isaac-sim shell`). See the Isaac Sim docs,
+  "ROS 2 Installation (Default)".

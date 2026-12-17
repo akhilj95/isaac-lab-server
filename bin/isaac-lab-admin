@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# isaac-lab-admin — manage students and images on the Isaac Sim server.
+#
+#   sudo isaac-lab-admin add-user <user> [slot]   register an EXISTING account (adds it to the docker group)
+#   sudo isaac-lab-admin remove-user <user>       unregister, remove from docker group, stop their containers
+#        isaac-lab-admin list                     students, slots, ROS domains and ports
+#        isaac-lab-admin status                   running containers and GPU memory per user
+#   sudo isaac-lab-admin build-ros                (re)build the shared ROS image from ros/
+#   sudo isaac-lab-admin pull-isaac               pull the Isaac Sim image from the config
+#        isaac-lab-admin firewall                 print ufw rules for the streaming ports
+# ==============================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../lib/common.sh
+source "${ROOT_DIR}/lib/common.sh"
+
+usage() { sed -n '3,12p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+need_root() { [ "${EUID}" -eq 0 ] || die "run this with sudo"; }
+
+load_config
+
+ports_for() {   # slot -> "domain signal stream"
+    echo "$1 $(( SIGNAL_PORT_BASE + $1 )) $(( STREAM_PORT_BASE + $1 ))"
+}
+
+with_lock() {   # serialize edits of the users file
+    exec 9> "${USERS_FILE}.lock"
+    flock 9
+}
+
+cmd_add_user() {
+    need_root
+    local user="${1:-}" slot="${2:-}"
+    [ -n "${user}" ] || die "usage: isaac-lab-admin add-user <user> [slot]"
+    id "${user}" > /dev/null 2>&1 || die "no such user: ${user}. Create the account first (this command never creates or changes accounts)."
+    touch "${USERS_FILE}"; chmod 644 "${USERS_FILE}"
+    with_lock
+
+    local existing; existing="$(user_slot "${user}")"
+    if [ -n "${existing}" ]; then
+        echo "${user} is already registered with slot ${existing}."
+        slot="${existing}"
+    else
+        if [ -n "${slot}" ]; then
+            if ! [[ "${slot}" =~ ^[0-9]+$ ]] || (( slot < 1 || slot > MAX_SLOTS )); then
+                die "slot must be a number from 1 to ${MAX_SLOTS}"
+            fi
+            awk -v s="${slot}" '$2 == s { found = 1 } END { exit !found }' "${USERS_FILE}" \
+                && die "slot ${slot} is already taken"
+        else
+            local n
+            for (( n = 1; n <= MAX_SLOTS; n++ )); do
+                if ! awk -v s="${n}" '$2 == s { found = 1 } END { exit !found }' "${USERS_FILE}"; then
+                    slot="${n}"; break
+                fi
+            done
+            [ -n "${slot}" ] || die "no free slots (MAX_SLOTS=${MAX_SLOTS})"
+        fi
+        echo "${user} ${slot}" >> "${USERS_FILE}"
+        echo "Registered ${user} with slot ${slot}."
+    fi
+
+    if grep -qw docker <<< "$(id -nG "${user}")"; then
+        echo "${user} is already in the docker group."
+    else
+        usermod -aG docker "${user}"
+        echo "Added ${user} to the docker group. They must log out completely and back in."
+    fi
+
+    read -r domain signal stream <<< "$(ports_for "${slot}")"
+    echo
+    echo "  ROS_DOMAIN_ID : ${domain}"
+    echo "  Signal port   : ${signal}/tcp"
+    echo "  Stream port   : ${stream}/udp"
+}
+
+cmd_remove_user() {
+    need_root
+    local user="${1:-}"
+    [ -n "${user}" ] || die "usage: isaac-lab-admin remove-user <user>"
+    with_lock
+    if [ -n "$(user_slot "${user}")" ]; then
+        local tmp; tmp="$(mktemp)"
+        awk -v u="${user}" '$1 != u' "${USERS_FILE}" > "${tmp}"
+        cat "${tmp}" > "${USERS_FILE}"; rm -f "${tmp}"
+        echo "Unregistered ${user}."
+    else
+        echo "${user} was not registered."
+    fi
+    docker rm -f "isaac-sim-${user}" "ros2-${user}" > /dev/null 2>&1 && echo "Stopped ${user}'s containers." || true
+    if id "${user}" > /dev/null 2>&1 && grep -qw docker <<< "$(id -nG "${user}")"; then
+        gpasswd -d "${user}" docker > /dev/null
+        echo "Removed ${user} from the docker group."
+    fi
+}
+
+cmd_list() {
+    [ -s "${USERS_FILE}" ] || { echo "No students registered yet (sudo isaac-lab-admin add-user <user>)."; return 0; }
+    printf "%-16s %5s %10s %12s %12s\n" USER SLOT ROS_DOMAIN SIGNAL/tcp STREAM/udp
+    sort -k2,2n "${USERS_FILE}" | while read -r user slot _; do
+        [ -n "${user}" ] || continue
+        read -r domain signal stream <<< "$(ports_for "${slot}")"
+        printf "%-16s %5s %10s %12s %12s\n" "${user}" "${slot}" "${domain}" "${signal}" "${stream}"
+    done
+}
+
+cmd_status() {
+    echo "== Containers"
+    docker ps --filter "label=isaac-lab.user" \
+        --format 'table {{.Label "isaac-lab.user"}}\t{{.Names}}\t{{.RunningFor}}\t{{.Status}}'
+    echo
+    if command -v nvidia-smi > /dev/null 2>&1; then
+        echo "== GPU"
+        nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader
+        echo
+        echo "== GPU memory by user"
+        # Parse the process table of plain nvidia-smi (lists graphics and compute processes).
+        nvidia-smi | awk '/Processes:/ { p = 1; next } p && $1 == "|" && $5 ~ /^[0-9]+$/ { print $5, $(NF-1) }' \
+            | while read -r pid mem; do
+                printf "%-16s %8s  %s\n" "$(ps -o user= -p "${pid}" 2>/dev/null || echo '?')" "${mem}" \
+                    "$(ps -o comm= -p "${pid}" 2>/dev/null || echo "pid ${pid}")"
+              done
+    fi
+}
+
+cmd_build_ros() {
+    need_root
+    note "Building ${ROS_IMAGE} (ROS 2 ${ROS_DISTRO}) from ${ROOT_DIR}/ros"
+    docker build --build-arg "ROS_DISTRO=${ROS_DISTRO}" -t "${ROS_IMAGE}" "${ROOT_DIR}/ros"
+    echo "Done. Students pick it up with:  ros2-shell restart"
+}
+
+cmd_pull_isaac() {
+    need_root
+    docker pull "${ISAAC_IMAGE}"
+}
+
+cmd_firewall() {
+    local first_sig=$(( SIGNAL_PORT_BASE + 1 )) last_sig=$(( SIGNAL_PORT_BASE + MAX_SLOTS ))
+    local first_str=$(( STREAM_PORT_BASE + 1 )) last_str=$(( STREAM_PORT_BASE + MAX_SLOTS ))
+    local net="${1:-<your-lab-subnet, e.g. 10.231.0.0/16>}"
+    echo "# Only needed if 'sudo ufw status' says active:"
+    echo "sudo ufw allow from ${net} to any port ${first_sig}:${last_sig} proto tcp   # WebRTC signaling"
+    echo "sudo ufw allow from ${net} to any port ${first_str}:${last_str} proto udp   # WebRTC media"
+}
+
+cmd="${1:-help}"; shift || true
+case "${cmd}" in
+    add-user)            cmd_add_user "$@" ;;
+    remove-user|del-user) cmd_remove_user "$@" ;;
+    list|ls)             cmd_list ;;
+    status)              cmd_status ;;
+    build-ros)           cmd_build_ros ;;
+    pull-isaac)          cmd_pull_isaac ;;
+    firewall)            cmd_firewall "$@" ;;
+    help|-h|--help)      usage ;;
+    *)                   usage; exit 1 ;;
+esac

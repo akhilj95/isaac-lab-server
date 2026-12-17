@@ -1,0 +1,4 @@
+# One pip requirement per line, installed into the shared ROS image.
+# Example:
+# mcap
+# pandas

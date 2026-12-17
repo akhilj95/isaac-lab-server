@@ -1,0 +1,29 @@
+# shellcheck shell=bash
+# ==============================================================================
+# rcfile for interactive ros2-shell sessions.
+# Order: your own ~/.bashrc first (aliases, prompt, ROS_WS overrides), then ROS,
+# then the workspace helpers below.
+# ==============================================================================
+[ -f "${HOME}/.bashrc" ] && source "${HOME}/.bashrc"
+source /etc/isaac-lab-ros/env.sh
+
+# ---- Workspace helpers (work from any directory) ----
+#   cb          build the whole workspace
+#   cbp <pkg>   build selected package(s)
+#   ct          run tests and show results
+#   cw          cd to the workspace
+# Your extra arguments go before --cmake-args, which must come last.
+cb()  { mkdir -p "${ROS_WS}/src" && ( cd "${ROS_WS}" && colcon build --symlink-install \
+          --parallel-workers "${PARALLEL_WORKERS:-8}" "$@" \
+          --cmake-args -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ) \
+        && source "${ROS_WS}/install/local_setup.bash"; }
+cbp() { [ $# -gt 0 ] || { echo "usage: cbp <package> [package...]"; return 1; }
+        cb --packages-select "$@"; }
+ct()  { ( cd "${ROS_WS}" && colcon test "$@" && colcon test-result --verbose ); }
+cw()  { cd "${ROS_WS}" || return; }
+
+# Make it obvious which shell you're in.
+PS1="(ros2-${ROS_DISTRO}) ${PS1:-\\u@\\h:\\w\\$ }"
+
+echo "ROS 2 ${ROS_DISTRO}  |  ROS_DOMAIN_ID=${ROS_DOMAIN_ID}  |  RMW=${RMW_IMPLEMENTATION}"
+echo "Workspace: ${ROS_WS}   (cb | cbp <pkg> | ct | cw)   Exit with: exit"

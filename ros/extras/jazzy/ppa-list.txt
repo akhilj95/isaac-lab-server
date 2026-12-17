@@ -1,0 +1,2 @@
+# One PPA per line (e.g. ppa:some/repo). Only needed for apt packages that
+# are not in the Ubuntu or ROS repositories.

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# isaac-sim — run Isaac Sim in your own container on the GPU server.
+#
+#   isaac-sim start [kit args]   start Isaac Sim (headless) and wait until you can connect
+#   isaac-sim info               show the address/ports to type into the WebRTC client
+#   isaac-sim status             is my Isaac Sim running?
+#   isaac-sim logs [-f]          show (or follow) the Isaac Sim output
+#   isaac-sim stop               shut it down (please do this when you're done)
+#   isaac-sim python <script>    run a standalone Python script with Isaac Sim's Python
+#   isaac-sim shell              open a bash shell in the Isaac Sim container
+#
+# Your home folder is mounted at the same path inside the container, so
+# File > Open /home/<you>/... in Isaac Sim works for any file in your home.
+# ==============================================================================
+set -euo pipefail
+
+LIB_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../lib/common.sh
+source "${LIB_DIR}/common.sh"
+
+usage() { sed -n '3,15p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+case "${1:-}" in help|-h|--help) usage; exit 0 ;; esac
+
+load_config
+require_slot
+
+NAME="isaac-sim-${ME}"
+
+isaac_args() {
+    user_container_args
+    ISAAC_ARGS=(
+        "${USER_ARGS[@]}"
+        --gpus all
+        -e NVIDIA_DRIVER_CAPABILITIES=all
+        -e ACCEPT_EULA="${ISAAC_ACCEPT_EULA}"
+        -e PRIVACY_CONSENT="${ISAAC_PRIVACY_CONSENT}"
+        # Keep pip --user installs for Isaac Sim's Python separate from the
+        # ROS container's, so the two never break each other.
+        -e PYTHONUSERBASE="${HOME}/.local/isaac-sim"
+        # Local asset cache (Hub). Per student, kept in their home.
+        -v "${HOME}/.cache/ov/hub:/var/cache/hub"
+    )
+    [ -n "${ISAAC_CPUS}" ]   && ISAAC_ARGS+=(--cpus "${ISAAC_CPUS}")
+    [ -n "${ISAAC_MEMORY}" ] && ISAAC_ARGS+=(--memory "${ISAAC_MEMORY}")
+    mkdir -p "${HOME}/.cache/ov/hub"
+}
+
+cmd_info() {
+    cat <<EOF
+Isaac Sim for ${ME}
+  WebRTC client (v2.0.0) settings:
+    Server       : $(server_ip)
+    Signal port  : ${SIGNAL_PORT}
+    Stream port  : ${STREAM_PORT}
+  ROS_DOMAIN_ID  : ${ROS_DOMAIN_ID}   (ros2-shell uses the same one automatically)
+  RMW            : ${RMW_IMPLEMENTATION}
+  Container      : ${NAME}
+  Logs           : ~/.nvidia-omniverse/logs/Kit/
+EOF
+}
+
+cmd_status() {
+    if container_running "${NAME}"; then
+        docker ps --filter "name=^/${NAME}\$" --format 'Running: {{.Names}}  (up {{.RunningFor}})'
+        local ready=0
+        is_ready && ready=1
+        [ "${ready}" = 1 ] && echo "State  : ready, connect with the WebRTC client" \
+                           || echo "State  : still loading (see: isaac-sim logs -f)"
+    else
+        echo "Not running. Start it with:  isaac-sim start"
+    fi
+}
+
+# The streaming app prints "... App is loaded." once you can connect.
+is_ready() {
+    docker logs "${NAME}" 2>&1 | grep -E "App is loaded|app ready" > /dev/null
+}
+
+wait_ready() {
+    local waited=0 step=5
+    echo -n "Loading Isaac Sim (the first start compiles shaders and can take 10+ minutes) "
+    while (( waited < ISAAC_START_TIMEOUT )); do
+        if ! container_running "${NAME}"; then
+            echo
+            echo "Isaac Sim exited during startup. Last output:" >&2
+            docker logs --tail 40 "${NAME}" 2>&1 || true
+            die "startup failed (full logs in ~/.nvidia-omniverse/logs/Kit/)"
+        fi
+        if is_ready; then
+            echo " ready."
+            return 0
+        fi
+        sleep "${step}"; waited=$(( waited + step ))
+        (( waited % 30 == 0 )) && echo -n "[${waited}s] " || echo -n "."
+    done
+    echo
+    echo "Still not ready after ${ISAAC_START_TIMEOUT}s. It keeps running; check: isaac-sim logs -f"
+}
+
+cmd_start() {
+    if container_running "${NAME}"; then
+        echo "Isaac Sim is already running."
+        cmd_info
+        return 0
+    fi
+    # Clean up a stopped leftover with the same name, if any.
+    container_exists "${NAME}" && docker rm -f "${NAME}" > /dev/null
+
+    isaac_args
+    note "Starting ${ISAAC_IMAGE} as ${NAME}"
+    docker run -d --rm --name "${NAME}" \
+        "${ISAAC_ARGS[@]}" \
+        -w /isaac-sim \
+        --entrypoint /isaac-sim/runheadless.sh \
+        "${ISAAC_IMAGE}" \
+        "--/exts/omni.kit.livestream.app/primaryStream/signalPort=${SIGNAL_PORT}" \
+        "--/exts/omni.kit.livestream.app/primaryStream/streamPort=${STREAM_PORT}" \
+        "--/exts/omni.services.transport.server.http/port=${HTTP_PORT}" \
+        "$@" > /dev/null
+
+    wait_ready
+    echo
+    cmd_info
+    echo
+    echo "When finished: File > Exit in Isaac Sim, or run  isaac-sim stop"
+}
+
+cmd_stop() {
+    if container_running "${NAME}"; then
+        note "Stopping ${NAME} (this can take a few seconds)"
+        docker stop -t 30 "${NAME}" > /dev/null
+        echo "Stopped."
+    else
+        echo "Isaac Sim is not running."
+    fi
+}
+
+cmd_logs() {
+    container_exists "${NAME}" || die "Isaac Sim is not running (older logs: ~/.nvidia-omniverse/logs/Kit/)"
+    if [ "${1:-}" = "-f" ]; then
+        docker logs -f --tail 100 "${NAME}"
+    else
+        docker logs --tail "${1:-200}" "${NAME}"
+    fi
+}
+
+cmd_shell() {
+    local tty; tty="$(tty_flags)"
+    if container_running "${NAME}"; then
+        exec docker exec "${tty}" -w "$(container_workdir)" "${NAME}" bash
+    fi
+    isaac_args
+    exec docker run --rm "${tty}" --name "${NAME}-shell-$$" \
+        "${ISAAC_ARGS[@]}" -w "$(container_workdir)" \
+        --entrypoint bash "${ISAAC_IMAGE}"
+}
+
+cmd_python() {
+    [ $# -gt 0 ] || die "usage: isaac-sim python <script.py> [args...]   (or: isaac-sim python -m pip install --user <pkg>)"
+    local tty; tty="$(tty_flags)"
+    [ "$(container_workdir)" = "${PWD}" ] || echo "note: ${PWD} is outside your home, running from ${HOME} instead" >&2
+    isaac_args
+    exec docker run --rm "${tty}" --name "${NAME}-py-$$" \
+        "${ISAAC_ARGS[@]}" -w "$(container_workdir)" \
+        --entrypoint /isaac-sim/python.sh "${ISAAC_IMAGE}" "$@"
+}
+
+
+[ $# -gt 0 ] || { usage; exit 0; }
+require_docker
+cmd="$1"; shift
+case "${cmd}" in
+    start)            cmd_start "$@" ;;
+    stop)             cmd_stop ;;
+    restart)          cmd_stop; cmd_start "$@" ;;
+    status)           cmd_status ;;
+    info)             cmd_info ;;
+    logs|log)         cmd_logs "$@" ;;
+    shell|bash)       cmd_shell ;;
+    python|py)        cmd_python "$@" ;;
+    *)                usage; exit 1 ;;
+esac

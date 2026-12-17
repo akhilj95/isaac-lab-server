@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# ros2-shell — your personal ROS 2 container on the GPU server.
+#
+#   ros2-shell                 open a ROS 2 terminal (run it again for more terminals)
+#   ros2-shell run <cmd...>    run one command in the ROS environment, e.g.
+#                                ros2-shell run ros2 bag record -a -o ~/bags/run1
+#   ros2-shell status          is my ROS container running?
+#   ros2-shell restart         recreate the container (e.g. after an image update)
+#   ros2-shell stop            stop the container
+#   ros2-shell root            root shell for one-off apt installs (lost on restart)
+#
+# Your home folder is mounted at the same path, your workspace is ~/ros2_ws,
+# and ROS_DOMAIN_ID matches your Isaac Sim automatically. GUI tools such as
+# RViz open on your RDP desktop when started from a terminal in that desktop.
+# ==============================================================================
+set -euo pipefail
+
+LIB_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../lib/common.sh
+source "${LIB_DIR}/common.sh"
+
+usage() { sed -n '3,16p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+case "${1:-}" in help|-h|--help) usage; exit 0 ;; esac
+
+load_config
+require_slot
+
+NAME="ros2-${ME}"
+RC="/etc/isaac-lab-ros/bashrc"
+ENV_SH="/etc/isaac-lab-ros/env.sh"
+
+
+start_container() {
+    container_exists "${NAME}" && docker rm -f "${NAME}" > /dev/null
+    docker image inspect "${ROS_IMAGE}" > /dev/null 2>&1 \
+        || die "ROS image ${ROS_IMAGE} not found. Ask the admin to run:  sudo isaac-lab-admin build-ros"
+
+    user_container_args
+    local args=(
+        "${USER_ARGS[@]}"
+        --init
+        -v /tmp/.X11-unix:/tmp/.X11-unix
+        -e QT_X11_NO_MITSHM=1
+        -e XDG_RUNTIME_DIR="/tmp/runtime-${ME}"
+        -e ROS_WS_DEFAULT="${ROS_WS_DEFAULT}"
+        -e PARALLEL_WORKERS="${ROS_PARALLEL_WORKERS}"
+    )
+    if [ "${ROS_GPU}" = "1" ]; then
+        args+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
+    fi
+
+    note "Starting your ROS 2 ${ROS_DISTRO} container (${NAME})"
+    docker run -d --restart unless-stopped --name "${NAME}" \
+        "${args[@]}" -w "${HOME}" "${ROS_IMAGE}" > /dev/null
+}
+
+ensure_running() {
+    if container_running "${NAME}"; then
+        # Remind the student if the admin has rebuilt the image since.
+        local have want
+        have="$(docker inspect -f '{{.Image}}' "${NAME}" 2>/dev/null || true)"
+        want="$(docker image inspect -f '{{.Id}}' "${ROS_IMAGE}" 2>/dev/null || true)"
+        if [ -n "${want}" ] && [ "${have}" != "${want}" ]; then
+            echo "note: the ROS image was updated. Run 'ros2-shell restart' (closes your open ROS terminals) to use it." >&2
+        fi
+    else
+        start_container
+    fi
+}
+
+# X11 for RViz/rqt. Your home is mounted at the same path, so ~/.Xauthority
+# (used by xrdp and ssh -X) already works. If XAUTHORITY points outside your
+# home, copy this display's cookie into your home so the container can read it.
+x11_env() {
+    X11_ENV=()
+    [ -n "${DISPLAY:-}" ] || return 0
+    X11_ENV+=(-e DISPLAY="${DISPLAY}")
+    local xa="${XAUTHORITY:-${HOME}/.Xauthority}"
+    case "${xa}" in
+        "${HOME}/"*) ;;
+        *)
+            if command -v xauth > /dev/null 2>&1 && [ -r "${xa}" ]; then
+                local copy="${HOME}/.cache/isaac-lab/Xauthority"
+                mkdir -p "$(dirname "${copy}")"
+                : > "${copy}"; chmod 600 "${copy}"
+                xauth -f "${xa}" nlist "${DISPLAY}" 2>/dev/null | sed -e 's/^..../ffff/' \
+                    | xauth -f "${copy}" nmerge - 2>/dev/null || true
+                xa="${copy}"
+            else
+                echo "note: can't share X11 access (${xa}); GUI tools like RViz may not open." >&2
+            fi
+            ;;
+    esac
+    X11_ENV+=(-e XAUTHORITY="${xa}")
+}
+
+cmd_shell() {
+    ensure_running
+    x11_env
+    exec docker exec "$(tty_flags)" "${X11_ENV[@]}" -w "$(container_workdir)" \
+        "${NAME}" bash --rcfile "${RC}" -i
+}
+
+cmd_run() {
+    [ $# -gt 0 ] || die "usage: ros2-shell run <command> [args...]"
+    ensure_running
+    x11_env
+    exec docker exec "$(tty_flags)" "${X11_ENV[@]}" -w "$(container_workdir)" \
+        "${NAME}" bash -c "source ${ENV_SH} && exec \"\$@\"" ros2-shell "$@"
+}
+
+cmd_root() {
+    ensure_running
+    echo "Root shell. Anything installed here disappears on 'ros2-shell restart'."
+    echo "For permanent packages, ask the admin to add them to the shared image."
+    exec docker exec "$(tty_flags)" -u 0 -w /root "${NAME}" bash
+}
+
+cmd_status() {
+    if container_running "${NAME}"; then
+        docker ps --filter "name=^/${NAME}\$" --format 'Running: {{.Names}}  (up {{.RunningFor}}, image {{.Image}})'
+        echo "ROS_DOMAIN_ID=${ROS_DOMAIN_ID}  RMW=${RMW_IMPLEMENTATION}"
+    else
+        echo "Not running. 'ros2-shell' starts it."
+    fi
+}
+
+cmd_stop() {
+    if container_exists "${NAME}"; then
+        docker rm -f "${NAME}" > /dev/null
+        echo "Stopped ${NAME}."
+    else
+        echo "Not running."
+    fi
+}
+
+require_docker
+cmd="${1:-shell}"; shift || true
+case "${cmd}" in
+    shell)    cmd_shell ;;
+    run)      cmd_run "$@" ;;
+    status)   cmd_status ;;
+    restart)  cmd_stop; cmd_shell ;;
+    stop)     cmd_stop ;;
+    root)     cmd_root ;;
+    *)        usage; exit 1 ;;
+esac
