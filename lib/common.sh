@@ -68,7 +68,9 @@ container_running() { [ -n "$(docker ps -q --filter "name=^/$1\$")" ]; }
 container_exists()  { [ -n "$(docker ps -aq --filter "name=^/$1\$")" ]; }
 
 # -it when attached to a terminal, -i otherwise (so piping/scripting works).
-tty_flags() { if [ -t 0 ] && [ -t 1 ]; then echo "-it"; else echo "-i"; fi; }
+# Decided once here: inside $(...) stdout is a pipe, so it can't be tested there.
+# shellcheck disable=SC2034  # used by the sourcing scripts
+if [ -t 0 ] && [ -t 1 ]; then TTY_FLAG="-it"; else TTY_FLAG="-i"; fi
 
 # Arguments shared by every container a student starts: run as the student,
 # with their home mounted at the same path, so files and paths look exactly

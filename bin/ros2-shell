@@ -128,7 +128,7 @@ x11_env() {
 cmd_shell() {
     ensure_running
     x11_env
-    exec docker exec "$(tty_flags)" "${X11_ENV[@]}" -w "$(container_workdir)" \
+    exec docker exec "${TTY_FLAG}" "${X11_ENV[@]}" -w "$(container_workdir)" \
         "${NAME}" bash --rcfile "${RC}" -i
 }
 
@@ -136,7 +136,7 @@ cmd_run() {
     [ $# -gt 0 ] || die "usage: ros2-shell run <command> [args...]"
     ensure_running
     x11_env
-    exec docker exec "$(tty_flags)" "${X11_ENV[@]}" -w "$(container_workdir)" \
+    exec docker exec "${TTY_FLAG}" "${X11_ENV[@]}" -w "$(container_workdir)" \
         "${NAME}" bash -c "source ${ENV_SH} && exec \"\$@\"" ros2-shell "$@"
 }
 
@@ -144,7 +144,7 @@ cmd_root() {
     ensure_running
     echo "Root shell. Anything installed here disappears on 'ros2-shell restart'."
     echo "For permanent packages, ask the admin to add them to the shared image."
-    exec docker exec "$(tty_flags)" -u 0 -w /root "${NAME}" bash
+    exec docker exec "${TTY_FLAG}" -u 0 -w /root "${NAME}" bash
 }
 
 init_personal_dir() {

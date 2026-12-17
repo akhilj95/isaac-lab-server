@@ -154,22 +154,20 @@ cmd_logs() {
 }
 
 cmd_shell() {
-    local tty; tty="$(tty_flags)"
     if container_running "${NAME}"; then
-        exec docker exec "${tty}" -w "$(container_workdir)" "${NAME}" bash
+        exec docker exec "${TTY_FLAG}" -w "$(container_workdir)" "${NAME}" bash
     fi
     isaac_args
-    exec docker run --rm "${tty}" --name "${NAME}-shell-$$" \
+    exec docker run --rm "${TTY_FLAG}" --name "${NAME}-shell-$$" \
         "${ISAAC_ARGS[@]}" -w "$(container_workdir)" \
         --entrypoint bash "${ISAAC_IMAGE}"
 }
 
 cmd_python() {
     [ $# -gt 0 ] || die "usage: isaac-sim python <script.py> [args...]   (or: isaac-sim python -m pip install --user <pkg>)"
-    local tty; tty="$(tty_flags)"
     [ "$(container_workdir)" = "${PWD}" ] || echo "note: ${PWD} is outside your home, running from ${HOME} instead" >&2
     isaac_args
-    exec docker run --rm "${tty}" --name "${NAME}-py-$$" \
+    exec docker run --rm "${TTY_FLAG}" --name "${NAME}-py-$$" \
         "${ISAAC_ARGS[@]}" -w "$(container_workdir)" \
         --entrypoint /isaac-sim/python.sh "${ISAAC_IMAGE}" "$@"
 }
