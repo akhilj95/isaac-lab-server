@@ -32,21 +32,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN rosdep init 2>/dev/null || true
 
 # ---------- 2. Site extras (declarative; see extras/README.md) ----------
+# The same helper is used by students' personal images (ros2-shell build).
+COPY install-extras.sh /usr/local/bin/isaac-lab-install-extras
+RUN chmod 0755 /usr/local/bin/isaac-lab-install-extras
 COPY extras /tmp/extras
-RUN set -e; D="/tmp/extras/${ROS_DISTRO}"; \
-    if [ -f "$D/ppa-list.txt" ] && grep -qvE '^[[:space:]]*(#|$)' "$D/ppa-list.txt"; then \
-        apt-get update && apt-get install -y --no-install-recommends software-properties-common && \
-        grep -vE '^[[:space:]]*(#|$)' "$D/ppa-list.txt" | xargs -I {} add-apt-repository -y {}; \
-    fi; \
-    if [ -f "$D/apt-packages.txt" ] && grep -qvE '^[[:space:]]*(#|$)' "$D/apt-packages.txt"; then \
-        apt-get update && \
-        grep -vE '^[[:space:]]*(#|$)' "$D/apt-packages.txt" | xargs apt-get install -y --no-install-recommends && \
-        rm -rf /var/lib/apt/lists/*; \
-    fi; \
-    if [ -f "$D/requirements.txt" ] && grep -qvE '^[[:space:]]*(#|$)' "$D/requirements.txt"; then \
-        python3 -m pip install --no-cache-dir --break-system-packages -r "$D/requirements.txt"; \
-    fi; \
-    rm -rf /tmp/extras
+RUN isaac-lab-install-extras "/tmp/extras/${ROS_DISTRO}" && rm -rf /tmp/extras
 
 # ---------- 3. Shell setup used by ros2-shell ----------
 COPY env.sh  /etc/isaac-lab-ros/env.sh

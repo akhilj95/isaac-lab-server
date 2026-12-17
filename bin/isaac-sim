@@ -19,7 +19,7 @@ LIB_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../lib/common.sh
 source "${LIB_DIR}/common.sh"
 
-usage() { sed -n '3,15p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 2 && /^# ====/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"; }
 case "${1:-}" in help|-h|--help) usage; exit 0 ;; esac
 
 load_config

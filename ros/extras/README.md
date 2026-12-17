@@ -17,5 +17,6 @@ Students then pick up the new image with `ros2-shell restart`.
 
 Blank lines and `#` comments are ignored; missing or empty files are skipped.
 
-Packages a single student builds from source belong in **their** workspace
+Packages only one student needs belong in **their** personal image
+(`~/.isaac-lab/ros/`, built with `ros2-shell build`) or their workspace
 (`~/ros2_ws/src`), not here.

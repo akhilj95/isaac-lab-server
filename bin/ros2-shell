@@ -8,7 +8,10 @@
 #   ros2-shell status          is my ROS container running?
 #   ros2-shell restart         recreate the container (e.g. after an image update)
 #   ros2-shell stop            stop the container
-#   ros2-shell root            root shell for one-off apt installs (lost on restart)
+#   ros2-shell root            root shell for quick apt experiments (lost on restart)
+#   ros2-shell build           build your personal image from ~/.isaac-lab/ros/
+#                              (first run creates that folder with example files)
+#   ros2-shell reset-image     delete your personal image, go back to the shared one
 #
 # Your home folder is mounted at the same path, your workspace is ~/ros2_ws,
 # and ROS_DOMAIN_ID matches your Isaac Sim automatically. GUI tools such as
@@ -20,7 +23,7 @@ LIB_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../lib/common.sh
 source "${LIB_DIR}/common.sh"
 
-usage() { sed -n '3,16p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 2 && /^# ====/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"; }
 case "${1:-}" in help|-h|--help) usage; exit 0 ;; esac
 
 load_config
@@ -29,12 +32,33 @@ require_slot
 NAME="ros2-${ME}"
 RC="/etc/isaac-lab-ros/bashrc"
 ENV_SH="/etc/isaac-lab-ros/env.sh"
+PERSONAL_DIR="${HOME}/.isaac-lab/ros"
+PERSONAL_IMAGE="isaac-lab/ros-${ROS_DISTRO}-user:$(tr -c 'A-Za-z0-9_.\n-' '_' <<< "${ME}")"
 
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# Your personal image if you have built one, otherwise the shared image.
+effective_image() {
+    if [ -n "$(image_id "${PERSONAL_IMAGE}")" ]; then echo "${PERSONAL_IMAGE}"; else echo "${ROS_IMAGE}"; fi
+}
+
+# Warn if the admin rebuilt the shared image after you built your personal one.
+check_personal_stale() {
+    [ -n "$(image_id "${PERSONAL_IMAGE}")" ] || return 0
+    local built_on current
+    built_on="$(docker image inspect -f '{{index .Config.Labels "isaac-lab.base"}}' "${PERSONAL_IMAGE}" 2>/dev/null || true)"
+    current="$(image_id "${ROS_IMAGE}")"
+    if [ -n "${current}" ] && [ "${built_on}" != "${current}" ]; then
+        echo "note: the shared ROS image was updated after you built your personal image. Run 'ros2-shell build' to rebuild on top of it." >&2
+    fi
+    return 0
+}
 
 start_container() {
     container_exists "${NAME}" && docker rm -f "${NAME}" > /dev/null
-    docker image inspect "${ROS_IMAGE}" > /dev/null 2>&1 \
+    [ -n "$(image_id "${ROS_IMAGE}")" ] \
         || die "ROS image ${ROS_IMAGE} not found. Ask the admin to run:  sudo isaac-lab-admin build-ros"
+    local image; image="$(effective_image)"
 
     user_container_args
     local args=(
@@ -50,23 +74,29 @@ start_container() {
         args+=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all)
     fi
 
-    note "Starting your ROS 2 ${ROS_DISTRO} container (${NAME})"
+    if [ "${image}" = "${PERSONAL_IMAGE}" ]; then
+        note "Starting your ROS 2 ${ROS_DISTRO} container (${NAME}) from your personal image"
+    else
+        note "Starting your ROS 2 ${ROS_DISTRO} container (${NAME})"
+    fi
     docker run -d --restart unless-stopped --name "${NAME}" \
-        "${args[@]}" -w "${HOME}" "${ROS_IMAGE}" > /dev/null
+        "${args[@]}" -w "${HOME}" "${image}" > /dev/null
 }
 
 ensure_running() {
     if container_running "${NAME}"; then
-        # Remind the student if the admin has rebuilt the image since.
+        # Remind the student if their image changed since the container started
+        # (after 'ros2-shell build', 'reset-image' or an admin update).
         local have want
         have="$(docker inspect -f '{{.Image}}' "${NAME}" 2>/dev/null || true)"
-        want="$(docker image inspect -f '{{.Id}}' "${ROS_IMAGE}" 2>/dev/null || true)"
+        want="$(image_id "$(effective_image)")"
         if [ -n "${want}" ] && [ "${have}" != "${want}" ]; then
-            echo "note: the ROS image was updated. Run 'ros2-shell restart' (closes your open ROS terminals) to use it." >&2
+            echo "note: a newer image is available. Run 'ros2-shell restart' (closes your open ROS terminals) to use it." >&2
         fi
     else
         start_container
     fi
+    check_personal_stale
 }
 
 # X11 for RViz/rqt. Your home is mounted at the same path, so ~/.Xauthority
@@ -117,6 +147,117 @@ cmd_root() {
     exec docker exec "$(tty_flags)" -u 0 -w /root "${NAME}" bash
 }
 
+init_personal_dir() {
+    mkdir -p "${PERSONAL_DIR}"
+    cat > "${PERSONAL_DIR}/apt-packages.txt" <<'TXT'
+# apt / released ROS packages for YOUR personal image, one per line.
+# Then run:  ros2-shell build   and   ros2-shell restart
+# Examples:
+# ros-jazzy-navigation2
+# ros-jazzy-slam-toolbox
+# libpcl-dev
+TXT
+    cat > "${PERSONAL_DIR}/requirements.txt" <<'TXT'
+# pip packages for YOUR personal image, one per line (pip requirements format).
+# Tip: for quick experiments 'pip install --user <pkg>' inside ros2-shell also works.
+# Examples:
+# open3d
+# scipy>=1.11
+TXT
+    cat > "${PERSONAL_DIR}/ppa-list.txt" <<'TXT'
+# Extra PPAs (e.g. ppa:some/repo), only if an apt package above needs one.
+TXT
+    cat > "${PERSONAL_DIR}/README.txt" <<TXT
+Your personal ROS image
+=======================
+Edit apt-packages.txt / requirements.txt / ppa-list.txt here, then:
+
+    ros2-shell build      # build the image (a small layer on top of the shared one)
+    ros2-shell restart    # switch your ROS container to it
+
+Advanced: put a file named 'Dockerfile' in this folder to take full control.
+It must start with these two lines (BASE is the shared image, ${ROS_IMAGE}):
+    ARG BASE
+    FROM \${BASE}
+The build context is this folder, and 'isaac-lab-install-extras <dir>' is
+available in the image if you still want to use the package lists.
+
+'ros2-shell reset-image' deletes your personal image and goes back to the shared one.
+TXT
+}
+
+has_entries() { [ -f "$1" ] && grep -qvE '^[[:space:]]*(#|$)' "$1"; }
+
+cmd_build() {
+    if [ ! -d "${PERSONAL_DIR}" ]; then
+        init_personal_dir
+        echo "Created ${PERSONAL_DIR} with example files."
+        echo "Add your packages to apt-packages.txt and/or requirements.txt there, then run 'ros2-shell build' again."
+        return 0
+    fi
+    local base_id; base_id="$(image_id "${ROS_IMAGE}")"
+    [ -n "${base_id}" ] || die "shared image ${ROS_IMAGE} not found. Ask the admin to run:  sudo isaac-lab-admin build-ros"
+
+    local ctx dockerfile f any=0
+    if [ -f "${PERSONAL_DIR}/Dockerfile" ]; then
+        ctx="${PERSONAL_DIR}"; dockerfile="${PERSONAL_DIR}/Dockerfile"
+        note "Building ${PERSONAL_IMAGE} from your own ${dockerfile}"
+    else
+        for f in apt-packages.txt requirements.txt ppa-list.txt; do
+            if has_entries "${PERSONAL_DIR}/${f}"; then any=1; fi
+        done
+        if [ "${any}" = 0 ]; then
+            echo "Nothing to install: the files in ${PERSONAL_DIR} only contain comments."
+            if [ -n "$(image_id "${PERSONAL_IMAGE}")" ]; then
+                echo "To go back to the shared image: ros2-shell reset-image"
+            fi
+            return 0
+        fi
+        ctx="$(mktemp -d)"
+        # shellcheck disable=SC2064  # expand now, ctx is local
+        trap "rm -rf '${ctx}'" EXIT
+        mkdir -p "${ctx}/extras"
+        for f in apt-packages.txt requirements.txt ppa-list.txt; do
+            if [ -f "${PERSONAL_DIR}/${f}" ]; then cp "${PERSONAL_DIR}/${f}" "${ctx}/extras/"; fi
+        done
+        dockerfile="${ctx}/Dockerfile"
+        cat > "${dockerfile}" <<'DOCKERFILE'
+ARG BASE
+FROM ${BASE}
+COPY extras /tmp/extras
+RUN isaac-lab-install-extras /tmp/extras && rm -rf /tmp/extras
+DOCKERFILE
+        note "Building ${PERSONAL_IMAGE} from ${PERSONAL_DIR}"
+    fi
+
+    docker build \
+        --build-arg "BASE=${ROS_IMAGE}" \
+        --label "isaac-lab.user=${ME}" \
+        --label "isaac-lab.base=${base_id}" \
+        -f "${dockerfile}" -t "${PERSONAL_IMAGE}" "${ctx}"
+
+    # Drop your previous personal image if nothing uses it any more.
+    docker image prune -f --filter "label=isaac-lab.user=${ME}" > /dev/null 2>&1 || true
+
+    echo
+    echo "Built ${PERSONAL_IMAGE}."
+    if container_running "${NAME}"; then
+        echo "Run 'ros2-shell restart' to switch your ROS container to it (closes open ROS terminals)."
+    fi
+}
+
+cmd_reset_image() {
+    if [ -z "$(image_id "${PERSONAL_IMAGE}")" ]; then
+        echo "You don't have a personal image; you're already using the shared one."
+        return 0
+    fi
+    docker rmi "${PERSONAL_IMAGE}" > /dev/null
+    echo "Deleted ${PERSONAL_IMAGE}. Your package lists in ${PERSONAL_DIR} are kept."
+    if container_running "${NAME}"; then
+        echo "Run 'ros2-shell restart' to go back to the shared image."
+    fi
+}
+
 cmd_status() {
     if container_running "${NAME}"; then
         docker ps --filter "name=^/${NAME}\$" --format 'Running: {{.Names}}  (up {{.RunningFor}}, image {{.Image}})'
@@ -124,6 +265,12 @@ cmd_status() {
     else
         echo "Not running. 'ros2-shell' starts it."
     fi
+    if [ -n "$(image_id "${PERSONAL_IMAGE}")" ]; then
+        echo "Image: personal (${PERSONAL_IMAGE}), built from ${PERSONAL_DIR}"
+    else
+        echo "Image: shared (${ROS_IMAGE}). 'ros2-shell build' makes a personal one."
+    fi
+    check_personal_stale
 }
 
 cmd_stop() {
@@ -144,5 +291,7 @@ case "${cmd}" in
     restart)  cmd_stop; cmd_shell ;;
     stop)     cmd_stop ;;
     root)     cmd_root ;;
+    build)    cmd_build ;;
+    reset-image|unbuild) cmd_reset_image ;;
     *)        usage; exit 1 ;;
 esac

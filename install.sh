@@ -34,7 +34,7 @@ cp -a "${SRC}/bin" "${SRC}/lib" "${SRC}/config" "${PREFIX}/"
 cp -a "${SRC}/README.md" "${SRC}/STUDENTS.md" "${PREFIX}/"
 
 mkdir -p "${PREFIX}/ros"
-for f in Dockerfile env.sh bashrc; do cp -a "${SRC}/ros/${f}" "${PREFIX}/ros/"; done
+for f in Dockerfile env.sh bashrc install-extras.sh; do cp -a "${SRC}/ros/${f}" "${PREFIX}/ros/"; done
 if [ -d "${PREFIX}/ros/extras" ]; then
     echo "   keeping your existing ${PREFIX}/ros/extras"
 else

@@ -108,19 +108,49 @@ to command-line tools.
 Use the **Remote - SSH** extension to open your home folder on the server, and
 edit as usual. Run `ros2-shell` in VS Code's terminal to build and run.
 
-### Missing packages
+### Installing packages
 
-- **Packages you build from source:** clone them into `~/ros2_ws/src` and run `cb`.
-- **pip packages for yourself:** `pip install --user <pkg>` inside `ros2-shell`.
-- **apt or ROS packages:** ask the admin to add them to the shared image. To
-  try something out, `ros2-shell root` gives you a temporary root shell where
-  you can `apt install`, but the change is lost on restart.
+Everyone starts from the same shared ROS image. You can add to it in several
+ways:
+
+| What you need | How | Kept? |
+|---|---|---|
+| ROS packages from source | clone into `~/ros2_ws/src`, then `cb` | yes |
+| pip package, quick | `pip install --user <pkg>` inside `ros2-shell` | yes (in your home) |
+| apt / ROS / pip packages, properly | your **personal image** (below) | yes |
+| just trying an apt package out | `ros2-shell root`, then `apt install …` | until `ros2-shell restart` |
+
+#### Your personal image
+
+```bash
+ros2-shell build        # first time: creates ~/.isaac-lab/ros/ with example files
+```
+
+Add packages to `~/.isaac-lab/ros/apt-packages.txt` (apt and `ros-jazzy-…`
+packages) and/or `requirements.txt` (pip), one per line. Then:
+
+```bash
+ros2-shell build        # builds your image: the shared one plus your packages
+ros2-shell restart      # switches your ROS container to it
+```
+
+From then on, `ros2-shell` uses your personal image automatically.
+`ros2-shell status` shows which image you're on. If the admin updates the
+shared image, `ros2-shell` tells you to run `ros2-shell build` again so your
+packages sit on top of the new version.
+
+- **To go back to the shared image:** `ros2-shell reset-image`, then
+  `ros2-shell restart`. Your package lists are kept.
+- **For full control:** put your own `Dockerfile` in `~/.isaac-lab/ros/`. See
+  the `README.txt` there.
+- **Share useful packages:** if something would help everyone, ask the admin
+  to add it to the shared image instead.
 
 ## Cheat sheet
 
 ```
 isaac-sim start | stop | status | info | logs -f | python <script> | shell
-ros2-shell | run <cmd> | status | restart | stop
+ros2-shell | run <cmd> | status | restart | stop | build | reset-image
 ```
 
 If something is stuck, `isaac-sim stop` and `ros2-shell restart` fix most

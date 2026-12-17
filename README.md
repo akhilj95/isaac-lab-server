@@ -33,6 +33,7 @@ bin/isaac-lab-admin    admin command: add/remove students, status, build images
 lib/common.sh          shared helpers (config, slots, container args)
 config/isaac-lab.conf  default site config → installed to /etc/isaac-lab/
 ros/Dockerfile         shared ROS image (osrf/ros:jazzy-desktop + tools)
+ros/install-extras.sh  installs apt/pip/PPA lists (shared image and personal images)
 ros/extras/jazzy/      apt/pip/PPA lists baked into the ROS image (edit these)
 install.sh             installs everything to /opt/isaac-lab
 STUDENTS.md            the guide to hand to students
@@ -112,12 +113,32 @@ enabled) allows the same ranges.
 |---|---|
 | Who is running what, and GPU memory per user | `isaac-lab-admin status` |
 | Add apt/pip packages to the ROS image for everyone | edit `/opt/isaac-lab/ros/extras/jazzy/*.txt`, then `sudo isaac-lab-admin build-ros` |
+| Rebuild students' personal images after that | `sudo isaac-lab-admin rebuild-personal` (or they run `ros2-shell build`) |
 | Upgrade Isaac Sim | set `ISAAC_IMAGE` in `/etc/isaac-lab/isaac-lab.conf`, then `sudo isaac-lab-admin pull-isaac` |
 | Cap CPU/RAM per Isaac Sim | `ISAAC_CPUS` / `ISAAC_MEMORY` in the config |
 | Check for GPU faults | `sudo journalctl -k -b \| grep -i xid` |
 
 Students pick up a rebuilt ROS image with `ros2-shell restart`. `ros2-shell`
 reminds them when their container is out of date.
+
+### Personal ROS images
+
+Students who need their own apt or pip packages can run `ros2-shell build`.
+It builds `isaac-lab/ros-jazzy-user:<user>` from the package lists in their
+`~/.isaac-lab/ros/` folder, as a small layer on top of the shared image, and
+`ros2-shell` then uses that image for them automatically. A student can also
+supply their own `Dockerfile` there (it must start `ARG BASE` / `FROM ${BASE}`).
+
+- **Disk:** the base layers are shared. Each personal image only adds the size
+  of its extra packages. `isaac-lab-admin status` lists personal images and
+  their sizes.
+- **After `build-ros`:** students' personal images still sit on the old shared
+  image. `build-ros` lists who is affected, and `ros2-shell` warns them.
+  `sudo isaac-lab-admin rebuild-personal` rebuilds them all, running as each
+  student.
+- **`remove-user`** also deletes the student's personal image.
+- **Unused images:** `docker image prune` reclaims space from old shared
+  images that no personal image uses any more.
 
 ## Settings worth knowing (`/etc/isaac-lab/isaac-lab.conf`)
 

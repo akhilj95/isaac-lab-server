@@ -7,6 +7,8 @@
 #        isaac-lab-admin list                     students, slots, ROS domains and ports
 #        isaac-lab-admin status                   running containers and GPU memory per user
 #   sudo isaac-lab-admin build-ros                (re)build the shared ROS image from ros/
+#   sudo isaac-lab-admin rebuild-personal [user]  rebuild students' personal ROS images
+#                                                 on top of the current shared image
 #   sudo isaac-lab-admin pull-isaac               pull the Isaac Sim image from the config
 #        isaac-lab-admin firewall                 print ufw rules for the streaming ports
 # ==============================================================================
@@ -16,7 +18,7 @@ ROOT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../lib/common.sh
 source "${ROOT_DIR}/lib/common.sh"
 
-usage() { sed -n '3,12p' "$(readlink -f "${BASH_SOURCE[0]}")" | sed 's/^# \{0,1\}//'; }
+usage() { awk 'NR > 2 && /^# ====/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$(readlink -f "${BASH_SOURCE[0]}")"; }
 need_root() { [ "${EUID}" -eq 0 ] || die "run this with sudo"; }
 
 load_config
@@ -28,6 +30,24 @@ ports_for() {   # slot -> "domain signal stream"
 with_lock() {   # serialize edits of the users file
     exec 9> "${USERS_FILE}.lock"
     flock 9
+}
+
+# Personal ROS images (built by students with 'ros2-shell build'), optionally for one user.
+personal_images() {
+    local filter=(--filter "label=isaac-lab.user${1:+=$1}")
+    docker images "${filter[@]}" --format '{{.Repository}}:{{.Tag}}' | grep -v '<none>' || true
+}
+
+# Users whose personal image was built on an older shared image.
+stale_personal_users() {
+    local current img base
+    current="$(docker image inspect -f '{{.Id}}' "${ROS_IMAGE}" 2>/dev/null || true)"
+    for img in $(personal_images); do
+        base="$(docker image inspect -f '{{index .Config.Labels "isaac-lab.base"}}' "${img}" 2>/dev/null || true)"
+        if [ "${base}" != "${current}" ]; then
+            docker image inspect -f '{{index .Config.Labels "isaac-lab.user"}}' "${img}"
+        fi
+    done
 }
 
 cmd_add_user() {
@@ -90,6 +110,10 @@ cmd_remove_user() {
         echo "${user} was not registered."
     fi
     docker rm -f "isaac-sim-${user}" "ros2-${user}" > /dev/null 2>&1 && echo "Stopped ${user}'s containers." || true
+    local img
+    for img in $(personal_images "${user}"); do
+        docker rmi "${img}" > /dev/null 2>&1 && echo "Removed ${user}'s personal image ${img}." || true
+    done
     if id "${user}" > /dev/null 2>&1 && grep -qw docker <<< "$(id -nG "${user}")"; then
         gpasswd -d "${user}" docker > /dev/null
         echo "Removed ${user} from the docker group."
@@ -111,6 +135,12 @@ cmd_status() {
     docker ps --filter "label=isaac-lab.user" \
         --format 'table {{.Label "isaac-lab.user"}}\t{{.Names}}\t{{.RunningFor}}\t{{.Status}}'
     echo
+    echo "== Personal ROS images"
+    docker images --filter "label=isaac-lab.user" \
+        --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}'
+    local stale; stale="$(stale_personal_users | sort -u | paste -sd' ')"
+    [ -n "${stale}" ] && echo "Built on an older shared image: ${stale}  (sudo isaac-lab-admin rebuild-personal)"
+    echo
     if command -v nvidia-smi > /dev/null 2>&1; then
         echo "== GPU"
         nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader
@@ -130,6 +160,31 @@ cmd_build_ros() {
     note "Building ${ROS_IMAGE} (ROS 2 ${ROS_DISTRO}) from ${ROOT_DIR}/ros"
     docker build --build-arg "ROS_DISTRO=${ROS_DISTRO}" -t "${ROS_IMAGE}" "${ROOT_DIR}/ros"
     echo "Done. Students pick it up with:  ros2-shell restart"
+    local stale; stale="$(stale_personal_users | sort -u | paste -sd' ')"
+    if [ -n "${stale}" ]; then
+        echo
+        echo "These students have personal images built on the previous shared image: ${stale}"
+        echo "They can run 'ros2-shell build' themselves, or you can run:  sudo isaac-lab-admin rebuild-personal"
+    fi
+}
+
+# Rebuild personal images as each student (their package lists live in their home).
+cmd_rebuild_personal() {
+    need_root
+    local users=("$@") user ok=() failed=()
+    if [ ${#users[@]} -eq 0 ]; then
+        mapfile -t users < <(for img in $(personal_images); do
+            docker image inspect -f '{{index .Config.Labels "isaac-lab.user"}}' "${img}"; done | sort -u)
+    fi
+    [ ${#users[@]} -gt 0 ] || { echo "No personal images to rebuild."; return 0; }
+    for user in "${users[@]}"; do
+        note "Rebuilding personal image for ${user}"
+        if sudo -u "${user}" -H "${ROOT_DIR}/bin/ros2-shell" build; then ok+=("${user}"); else failed+=("${user}"); fi
+    done
+    echo
+    [ ${#ok[@]} -gt 0 ]     && echo "Rebuilt: ${ok[*]}  (they switch with 'ros2-shell restart')"
+    [ ${#failed[@]} -gt 0 ] && echo "FAILED:  ${failed[*]}  (their package lists may need fixing)"
+    return 0
 }
 
 cmd_pull_isaac() {
@@ -153,6 +208,7 @@ case "${cmd}" in
     list|ls)             cmd_list ;;
     status)              cmd_status ;;
     build-ros)           cmd_build_ros ;;
+    rebuild-personal)    cmd_rebuild_personal "$@" ;;
     pull-isaac)          cmd_pull_isaac ;;
     firewall)            cmd_firewall "$@" ;;
     help|-h|--help)      usage ;;
