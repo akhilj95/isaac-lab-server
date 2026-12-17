@@ -31,6 +31,8 @@ isaac_args() {
     user_container_args
     ISAAC_ARGS=(
         "${USER_ARGS[@]}"
+        # /isaac-sim is only readable by the image's own group.
+        --group-add "${ISAAC_IMAGE_GID}"
         --gpus all
         -e NVIDIA_DRIVER_CAPABILITIES=all
         -e ACCEPT_EULA="${ISAAC_ACCEPT_EULA}"
@@ -67,6 +69,8 @@ cmd_status() {
         is_ready && ready=1
         [ "${ready}" = 1 ] && echo "State  : ready, connect with the WebRTC client" \
                            || echo "State  : still loading (see: isaac-sim logs -f)"
+    elif container_exists "${NAME}"; then
+        echo "Not running: it exited/crashed. See why with 'isaac-sim logs 300', then 'isaac-sim start'."
     else
         echo "Not running. Start it with:  isaac-sim start"
     fi
@@ -85,7 +89,7 @@ wait_ready() {
             echo
             echo "Isaac Sim exited during startup. Last output:" >&2
             docker logs --tail 40 "${NAME}" 2>&1 || true
-            die "startup failed (full logs in ~/.nvidia-omniverse/logs/Kit/)"
+            die "startup failed. More: 'isaac-sim logs 300' and ~/.nvidia-omniverse/logs/Kit/"
         fi
         if is_ready; then
             echo " ready."
@@ -109,7 +113,9 @@ cmd_start() {
 
     isaac_args
     note "Starting ${ISAAC_IMAGE} as ${NAME}"
-    docker run -d --rm --name "${NAME}" \
+    # No --rm: if Isaac Sim crashes, the container (and its output) stays
+    # around for 'isaac-sim logs' until the next start.
+    docker run -d --name "${NAME}" \
         "${ISAAC_ARGS[@]}" \
         -w /isaac-sim \
         --entrypoint /isaac-sim/runheadless.sh \
@@ -130,8 +136,10 @@ cmd_stop() {
     if container_running "${NAME}"; then
         note "Stopping ${NAME} (this can take a few seconds)"
         docker stop -t 30 "${NAME}" > /dev/null
+        docker rm -f "${NAME}" > /dev/null 2>&1 || true
         echo "Stopped."
     else
+        container_exists "${NAME}" && docker rm -f "${NAME}" > /dev/null
         echo "Isaac Sim is not running."
     fi
 }
