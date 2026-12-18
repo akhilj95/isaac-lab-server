@@ -18,8 +18,10 @@ load_config() {
     : "${ROS_IMAGE:?ROS_IMAGE not set in ${ISAAC_LAB_CONF}}"
     ROS_DISTRO="${ROS_DISTRO:-jazzy}"
     RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+    ROS_DISCOVERY_RANGE="${ROS_DISCOVERY_RANGE:-LOCALHOST}"
     USERS_FILE="${USERS_FILE:-/etc/isaac-lab/users}"
-    MAX_SLOTS="${MAX_SLOTS:-99}"
+    UID_BASE="${UID_BASE:-1000}"
+    MAX_SLOTS="${MAX_SLOTS:-101}"
     SIGNAL_PORT_BASE="${SIGNAL_PORT_BASE:-49200}"
     STREAM_PORT_BASE="${STREAM_PORT_BASE:-48200}"
     HTTP_PORT_BASE="${HTTP_PORT_BASE:-8300}"
@@ -34,18 +36,26 @@ load_config() {
     ROS_PARALLEL_WORKERS="${ROS_PARALLEL_WORKERS:-8}"
 }
 
-# Print the slot number registered for a user (empty if none).
-user_slot() {
-    local user="${1:-${ME}}"
-    [ -r "${USERS_FILE}" ] || return 0
-    awk -v u="${user}" '$1 == u { print $2; exit }' "${USERS_FILE}"
+# Is the user in the registry? (one username per line; extra columns ignored)
+is_registered() {
+    [ -r "${USERS_FILE}" ] && awk -v u="$1" '$1 == u { found = 1 } END { exit !found }' "${USERS_FILE}"
 }
+
+# Slot for a user, derived from their UID (empty if the user doesn't exist).
+uid_slot() {
+    local uid
+    uid="$(id -u "$1" 2>/dev/null)" || return 0
+    echo $(( uid - UID_BASE ))
+}
+
+slot_in_range() { [ -n "$1" ] && (( $1 >= 0 && $1 <= MAX_SLOTS )); }
 
 # Set SLOT, ROS_DOMAIN_ID and the port variables for the current user.
 # shellcheck disable=SC2034  # used by the scripts that source this file
 require_slot() {
-    SLOT="$(user_slot "${ME}")"
-    [ -n "${SLOT}" ] || die "user '${ME}' is not registered. Ask the admin to run:  sudo isaac-lab-admin add-user ${ME}"
+    is_registered "${ME}" || die "user '${ME}' is not registered. Ask the admin to run:  sudo isaac-lab-admin add-user ${ME}"
+    SLOT="$(uid_slot "${ME}")"
+    slot_in_range "${SLOT}" || die "your UID $(id -u) gives slot ${SLOT}, outside 0..${MAX_SLOTS}. Ask the admin to adjust UID_BASE in ${ISAAC_LAB_CONF}."
     ROS_DOMAIN_ID="${SLOT}"
     SIGNAL_PORT=$(( SIGNAL_PORT_BASE + SLOT ))
     STREAM_PORT=$(( STREAM_PORT_BASE + SLOT ))
@@ -89,6 +99,7 @@ user_container_args() {
         -e USER="${ME}"
         -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID}"
         -e RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION}"
+        -e ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_DISCOVERY_RANGE}"
         --label "isaac-lab.user=${ME}"
     )
 }

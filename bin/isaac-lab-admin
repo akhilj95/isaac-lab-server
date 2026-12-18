@@ -2,9 +2,10 @@
 # ==============================================================================
 # isaac-lab-admin — manage students and images on the Isaac Sim server.
 #
-#   sudo isaac-lab-admin add-user <user> [slot]   register an EXISTING account (adds it to the docker group)
+#   sudo isaac-lab-admin add-user <user>          register an EXISTING account (adds it to the docker group);
+#                                                 its slot/ports/ROS domain come from its UID
 #   sudo isaac-lab-admin remove-user <user>       unregister, remove from docker group, stop their containers
-#        isaac-lab-admin list                     students, slots, ROS domains and ports
+#        isaac-lab-admin list                     students, UIDs, slots, ROS domains and ports
 #        isaac-lab-admin status                   running containers and GPU memory per user
 #   sudo isaac-lab-admin build-ros                (re)build the shared ROS image from ros/
 #   sudo isaac-lab-admin rebuild-personal [user]  rebuild students' personal ROS images
@@ -52,34 +53,25 @@ stale_personal_users() {
 
 cmd_add_user() {
     need_root
-    local user="${1:-}" slot="${2:-}"
-    [ -n "${user}" ] || die "usage: isaac-lab-admin add-user <user> [slot]"
+    local user="${1:-}"
+    [ -n "${user}" ] || die "usage: isaac-lab-admin add-user <user>"
+    [ $# -le 1 ] || die "slots now come from the UID; use: isaac-lab-admin add-user <user>"
     id "${user}" > /dev/null 2>&1 || die "no such user: ${user}. Create the account first (this command never creates or changes accounts)."
+    local uid slot
+    uid="$(id -u "${user}")"; slot="$(uid_slot "${user}")"
+    slot_in_range "${slot}" \
+        || die "${user} has UID ${uid}, which gives slot ${slot} (UID - UID_BASE ${UID_BASE}); slots must be 0..${MAX_SLOTS}. Adjust UID_BASE in ${ISAAC_LAB_CONF}."
     touch "${USERS_FILE}"; chmod 644 "${USERS_FILE}"
     with_lock
 
-    local existing; existing="$(user_slot "${user}")"
-    if [ -n "${existing}" ]; then
-        echo "${user} is already registered with slot ${existing}."
-        slot="${existing}"
+    if is_registered "${user}"; then
+        echo "${user} is already registered (UID ${uid}, slot ${slot})."
     else
-        if [ -n "${slot}" ]; then
-            if ! [[ "${slot}" =~ ^[0-9]+$ ]] || (( slot < 1 || slot > MAX_SLOTS )); then
-                die "slot must be a number from 1 to ${MAX_SLOTS}"
-            fi
-            awk -v s="${slot}" '$2 == s { found = 1 } END { exit !found }' "${USERS_FILE}" \
-                && die "slot ${slot} is already taken"
-        else
-            local n
-            for (( n = 1; n <= MAX_SLOTS; n++ )); do
-                if ! awk -v s="${n}" '$2 == s { found = 1 } END { exit !found }' "${USERS_FILE}"; then
-                    slot="${n}"; break
-                fi
-            done
-            [ -n "${slot}" ] || die "no free slots (MAX_SLOTS=${MAX_SLOTS})"
-        fi
-        echo "${user} ${slot}" >> "${USERS_FILE}"
-        echo "Registered ${user} with slot ${slot}."
+        echo "${user}" >> "${USERS_FILE}"
+        echo "Registered ${user} (UID ${uid}, slot ${slot})."
+    fi
+    if (( slot == 0 )); then
+        echo "note: slot 0 means ROS_DOMAIN_ID=0, ROS's default, shared with any machine on the network that doesn't set ROS_DOMAIN_ID."
     fi
 
     if grep -qw docker <<< "$(id -nG "${user}")"; then
@@ -101,7 +93,7 @@ cmd_remove_user() {
     local user="${1:-}"
     [ -n "${user}" ] || die "usage: isaac-lab-admin remove-user <user>"
     with_lock
-    if [ -n "$(user_slot "${user}")" ]; then
+    if is_registered "${user}"; then
         local tmp; tmp="$(mktemp)"
         awk -v u="${user}" '$1 != u' "${USERS_FILE}" > "${tmp}"
         cat "${tmp}" > "${USERS_FILE}"; rm -f "${tmp}"
@@ -122,12 +114,21 @@ cmd_remove_user() {
 
 cmd_list() {
     [ -s "${USERS_FILE}" ] || { echo "No students registered yet (sudo isaac-lab-admin add-user <user>)."; return 0; }
-    printf "%-16s %5s %10s %12s %12s\n" USER SLOT ROS_DOMAIN SIGNAL/tcp STREAM/udp
-    sort -k2,2n "${USERS_FILE}" | while read -r user slot _; do
-        [ -n "${user}" ] || continue
-        read -r domain signal stream <<< "$(ports_for "${slot}")"
-        printf "%-16s %5s %10s %12s %12s\n" "${user}" "${slot}" "${domain}" "${signal}" "${stream}"
-    done
+    printf "%-16s %7s %5s %10s %12s %12s\n" USER UID SLOT ROS_DOMAIN SIGNAL/tcp STREAM/udp
+    local user slot domain signal stream
+    awk 'NF { print $1 }' "${USERS_FILE}" | while read -r user; do
+        if ! id "${user}" > /dev/null 2>&1; then
+            printf "%-16s %7s %5s   (account no longer exists; remove-user %s)\n" "${user}" - - "${user}"
+            continue
+        fi
+        slot="$(uid_slot "${user}")"
+        if slot_in_range "${slot}"; then
+            read -r domain signal stream <<< "$(ports_for "${slot}")"
+        else
+            domain="OUT-OF-RANGE"; signal="-"; stream="-"
+        fi
+        printf "%-16s %7s %5s %10s %12s %12s\n" "${user}" "$(id -u "${user}")" "${slot}" "${domain}" "${signal}" "${stream}"
+    done | sort -k2,2n
 }
 
 cmd_status() {
@@ -193,8 +194,8 @@ cmd_pull_isaac() {
 }
 
 cmd_firewall() {
-    local first_sig=$(( SIGNAL_PORT_BASE + 1 )) last_sig=$(( SIGNAL_PORT_BASE + MAX_SLOTS ))
-    local first_str=$(( STREAM_PORT_BASE + 1 )) last_str=$(( STREAM_PORT_BASE + MAX_SLOTS ))
+    local first_sig=$(( SIGNAL_PORT_BASE )) last_sig=$(( SIGNAL_PORT_BASE + MAX_SLOTS ))
+    local first_str=$(( STREAM_PORT_BASE )) last_str=$(( STREAM_PORT_BASE + MAX_SLOTS ))
     local net="${1:-<your-lab-subnet, e.g. 10.231.0.0/16>}"
     echo "# Only needed if 'sudo ufw status' says active:"
     echo "sudo ufw allow from ${net} to any port ${first_sig}:${last_sig} proto tcp   # WebRTC signaling"

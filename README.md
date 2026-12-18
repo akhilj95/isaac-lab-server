@@ -10,9 +10,10 @@ built on Docker. Each student gets:
 - Their **home folder mounted at the same path** in both containers. A file at
   `/home/alice/scenes/lab.usd` has that same path in Isaac Sim, ROS and on the
   host, just like a normal desktop install.
-- Their own **slot**, which gives them a private `ROS_DOMAIN_ID` and streaming
-  ports. Several students can run at once without seeing each other's topics
-  or clashing on ports.
+- Their own **slot**, worked out from their UID (`UID - UID_BASE`), which gives
+  them a private `ROS_DOMAIN_ID` and streaming ports. Several students can run
+  at once without seeing each other's topics or clashing on ports, and a
+  student always gets the same slot.
 
 ```
             student's PC                              GPU server (10.231.8.1)
@@ -78,11 +79,17 @@ machines. `add-user` only registers an existing account: it never creates
 users or changes UIDs.
 
 ```bash
-sudo isaac-lab-admin add-user alice    # assigns the next free slot, adds to docker group
-isaac-lab-admin list                   # everyone's slot, ROS domain and ports
+sudo isaac-lab-admin add-user alice    # registers alice, adds her to the docker group
+isaac-lab-admin list                   # everyone's UID, slot, ROS domain and ports
 ```
 
-The slot number is separate from the UID, so UIDs can be anything.
+A user's slot is `UID - UID_BASE` (default `UID_BASE=1000`), and it must come
+out between 0 and `MAX_SLOTS` (101, the highest safe `ROS_DOMAIN_ID` on Linux).
+So with the default, UIDs 1000–1101 work: UID 1005 gets slot 5,
+`ROS_DOMAIN_ID=5`, signal port 49205 and stream port 48205. If your lab's UIDs
+are in another range, such as 20000+, set `UID_BASE` in
+`/etc/isaac-lab/isaac-lab.conf` so they fit. `add-user` refuses accounts whose
+UID falls outside the range.
 
 Students must log out and back in once after being added.
 
@@ -98,7 +105,7 @@ containers and removes them from the `docker` group.
 ## Firewall
 
 Slot N uses signal port `49200+N/tcp` and stream port `48200+N/udp`. If ufw is
-active, run this to print the rules:
+active, run this to print the rules for the full slot range:
 
 ```bash
 isaac-lab-admin firewall 10.231.0.0/16
