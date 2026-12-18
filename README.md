@@ -66,11 +66,12 @@ isaac-sim start       # wait for "ready", then connect with the WebRTC client
 ros2-shell            # in another terminal: ros2 topic list
 ```
 
-**Important first check:** your earlier tests ran Isaac Sim as the container's
-built-in user (UID 1234). These scripts run it as the student's own UID so
-their files belong to them. If `isaac-sim start` fails with permission errors
-on paths under `/isaac-sim`, save `isaac-sim logs 300` and send it over. That
-needs a small change in `bin/isaac-sim` before rolling out to students.
+Isaac Sim runs as the student's own UID, so files it writes belong to them.
+The image's install folder `/isaac-sim` is only open to its own group (GID
+1234), so containers are started with `--group-add 1234` (`ISAAC_IMAGE_GID` in
+the config; check it if a future image changes ownership). If Isaac Sim
+crashes, its container is kept until the next start, so `isaac-sim logs 300`
+shows what happened.
 
 ## Add students
 
@@ -152,6 +153,13 @@ supply their own `Dockerfile` there (it must start `ARG BASE` / `FROM ${BASE}`).
 - `RMW_IMPLEMENTATION`: used by both Isaac Sim's ROS 2 bridge and the ROS
   container, so they always match. Defaults to Fast DDS. Both containers use
   `--ipc=host`, so Fast DDS shared-memory transport works between them.
+- `ROS_DISCOVERY_RANGE=LOCALHOST`: sets `ROS_AUTOMATIC_DISCOVERY_RANGE` in every
+  container the kit starts, so ROS 2 only finds nodes on this server. Containers
+  use host networking, so they all still see each other (same domain), but
+  other machines on the LAN don't. Set it to `SUBNET` to allow LAN traffic.
+  Containers you start yourself outside the kit need the same variable (and
+  `network_mode: host`) to behave the same way.
+- `UID_BASE` / `MAX_SLOTS`: how UIDs map to slots (see *Add students*).
 - `ROS_GPU=1`: gives ROS containers the GPU, for CUDA nodes. RViz over RDP
   doesn't need it.
 - `ISAAC_START_TIMEOUT`: how long `isaac-sim start` waits. The first start per

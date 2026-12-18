@@ -66,8 +66,10 @@ This opens a terminal with ROS 2 Jazzy ready to use. The prompt starts with
 terminals; they all share your one ROS container.
 
 Your ROS container and your Isaac Sim automatically share a private
-`ROS_DOMAIN_ID`, so you see your own simulation's topics and not other
-students'. Once you press *Play* in Isaac Sim with a ROS 2 graph, try:
+`ROS_DOMAIN_ID` (it comes from your user ID, so it's always the same), so you
+see your own simulation's topics and not other students'. ROS 2 here only
+talks to things on this server, not to other machines in the lab. Once you
+press *Play* in Isaac Sim with a ROS 2 graph, try:
 
 ```bash
 ros2 topic list
