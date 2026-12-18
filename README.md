@@ -151,8 +151,10 @@ supply their own `Dockerfile` there (it must start `ARG BASE` / `FROM ${BASE}`).
 ## Settings worth knowing (`/etc/isaac-lab/isaac-lab.conf`)
 
 - `RMW_IMPLEMENTATION`: used by both Isaac Sim's ROS 2 bridge and the ROS
-  container, so they always match. Defaults to Fast DDS. Both containers use
-  `--ipc=host`, so Fast DDS shared-memory transport works between them.
+  container, so they always match. Defaults to Fast DDS. Each user's
+  containers share a private `/dev/shm/isaac-lab-<uid>`, so Fast DDS
+  shared-memory transport works between their Isaac Sim and ROS containers,
+  without clashing with other users' Isaac Sim instances.
 - `ROS_DISCOVERY_RANGE=LOCALHOST`: sets `ROS_AUTOMATIC_DISCOVERY_RANGE` in every
   container the kit starts, so ROS 2 only finds nodes on this server. Containers
   use host networking, so they all still see each other (same domain), but

@@ -85,11 +85,20 @@ if [ -t 0 ] && [ -t 1 ]; then TTY_FLAG="-it"; else TTY_FLAG="-i"; fi
 # Arguments shared by every container a student starts: run as the student,
 # with their home mounted at the same path, so files and paths look exactly
 # like a normal desktop install.
+#
+# Shared memory: each user gets their own /dev/shm/isaac-lab-<uid>, mounted as
+# /dev/shm in all of THEIR containers. Isaac Sim and ROS of the same user can
+# still use shared memory together (Fast DDS SHM transport), but users never
+# collide: Isaac Sim creates fixed-name segments that another user's instance
+# can't open (with --ipc=host they all shared the server's /dev/shm).
 # shellcheck disable=SC2034  # USER_ARGS is used by the sourcing script
 user_container_args() {
+    local shm_dir
+    shm_dir="/dev/shm/isaac-lab-$(id -u)"
+    mkdir -p "${shm_dir}" && chmod 700 "${shm_dir}"
     USER_ARGS=(
         --network host
-        --ipc host
+        -v "${shm_dir}:/dev/shm"
         -u "$(id -u):$(id -g)"
         -v /etc/passwd:/etc/passwd:ro
         -v /etc/group:/etc/group:ro
